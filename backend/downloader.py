@@ -6,6 +6,8 @@ import re
 import shutil
 import subprocess
 import tempfile
+import urllib.request
+from urllib.parse import urlparse, urlunparse
 import yt_dlp
 import imageio_ffmpeg
 
@@ -29,8 +31,57 @@ def get_ffmpeg_path():
     except Exception:
         return None
 
-def get_cookie_file():
-    """Copia siempre una copia fresca de cookies.txt a /tmp para evitar que yt-dlp corrompa la sesión."""
+def is_youtube_url(url: str) -> bool:
+    return bool(re.search(r"(youtube\.com|youtu\.be)", url, re.IGNORECASE))
+
+def is_instagram_url(url: str) -> bool:
+    return bool(re.search(r"(instagram\.com|instagr\.am)", url, re.IGNORECASE))
+
+def normalize_url(url: str) -> str:
+    """Normaliza enlaces móviles (especialmente instagram.com/share/...) para que yt-dlp los reconozca."""
+    url = url.strip()
+    if not is_instagram_url(url):
+        return url
+
+    # Si es un enlace móvil /share/ de la app de Instagram, resolver redirección HTTP
+    if "/share/" in url:
+        try:
+            req = urllib.request.Request(
+                url,
+                headers={
+                    "User-Agent": USER_AGENT,
+                    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                    "Accept-Language": "es-ES,es;q=0.9,en;q=0.8",
+                },
+            )
+            with urllib.request.urlopen(req, timeout=12) as resp:
+                final_url = resp.geturl()
+                if final_url and "/accounts/login" not in final_url and ("/reel/" in final_url or "/p/" in final_url or "/tv/" in final_url):
+                    url = final_url
+        except Exception:
+            pass
+
+        # Respaldo directo si aún tiene /share/reel/ o /share/p/
+        url = re.sub(r"instagram\.com/share/(reel|reels|p|tv)/", r"instagram.com/\1/", url)
+
+    # Limpiar parámetros de rastreo (?igsh=..., ?utm_source=...) y convertir /reels/ -> /reel/
+    parsed = urlparse(url)
+    clean_path = re.sub(r"^/reels/", "/reel/", parsed.path)
+    return urlunparse((parsed.scheme or "https", parsed.netloc, clean_path, "", "", ""))
+
+def get_cookie_file(url: str = ""):
+    """Copia una versión fresca de cookies.txt a /tmp solo para la plataforma correspondiente."""
+    if is_instagram_url(url):
+        ig_secret = "/etc/secrets/ig_cookies.txt"
+        if os.path.exists(ig_secret) and os.path.getsize(ig_secret) > 0:
+            ig_tmp = os.path.join(tempfile.gettempdir(), "ig_cookies.txt")
+            shutil.copyfile(ig_secret, ig_tmp)
+            return ig_tmp
+        return None
+
+    if url and not is_youtube_url(url):
+        return None
+
     cookie_path = os.path.join(tempfile.gettempdir(), "yt_cookies.txt")
     secret_path = "/etc/secrets/cookies.txt"
     if os.path.exists(secret_path) and os.path.getsize(secret_path) > 0:
@@ -43,14 +94,10 @@ def get_cookie_file():
         f.write(cookies_env)
     return cookie_path
 
-def is_youtube_url(url: str) -> bool:
-    return bool(re.search(r"(youtube\.com|youtu\.be)", url, re.IGNORECASE))
-
 def get_client_strategies(url: str):
     """Devuelve estrategias de clientes de yt-dlp para evitar bloqueos de bot en servidores cloud."""
     if is_youtube_url(url):
-        if get_cookie_file():
-            # Con cookies + JS runtime (node), el cliente por defecto de yt-dlp es el mejor
+        if get_cookie_file(url):
             return [
                 None,
                 {'youtube': {'player_client': ['web', 'mweb']}},
@@ -61,9 +108,14 @@ def get_client_strategies(url: str):
             {'youtube': {'player_client': ['tv_embedded', 'android_vr']}},
             {'youtube': {'player_client': ['android', 'mweb']}},
         ]
+    if is_instagram_url(url):
+        return [
+            None,
+            {'instagram': {'app_id': ['ios']}},
+        ]
     return [None]
 
-def build_base_opts(extra_opts=None, extractor_args=None):
+def build_base_opts(extra_opts=None, extractor_args=None, url: str = ""):
     opts = {
         'quiet': True,
         'no_warnings': True,
@@ -82,7 +134,7 @@ def build_base_opts(extra_opts=None, extractor_args=None):
     ffmpeg_loc = get_ffmpeg_path()
     if ffmpeg_loc:
         opts['ffmpeg_location'] = ffmpeg_loc
-    cookie_file = get_cookie_file()
+    cookie_file = get_cookie_file(url)
     if cookie_file:
         opts['cookiefile'] = cookie_file
     if extractor_args:
@@ -116,8 +168,10 @@ def friendly_error(err_str: str) -> str:
     lower = err_str.lower()
     if "sign in to confirm" in lower or "not a bot" in lower:
         return "YouTube bloqueó temporalmente esta solicitud desde el servidor. Verifica tus cookies.txt en Render o intenta con otro enlace."
-    if "private video" in lower or "login required" in lower or "only works when logged-in" in lower:
+    if "private video" in lower or "login required" in lower or "only works when logged-in" in lower or "locked behind the login" in lower:
         return "Este video es privado o requiere iniciar sesión para verlo."
+    if "empty media response" in lower:
+        return "Instagram no devolvió este video (puede ser privado, con restricción de edad o bloqueado temporalmente). Asegúrate de que sea un Reel o post público."
     if "video unavailable" in lower or "this video is not available" in lower:
         return "El video no está disponible o fue eliminado."
     if "unsupported url" in lower:
@@ -126,11 +180,12 @@ def friendly_error(err_str: str) -> str:
 
 def extract_video_info(url: str):
     """Extrae metadatos y opciones de calidad de la URL sin descargar."""
+    url = normalize_url(url)
     info = None
     last_error = None
 
     for strategy in get_client_strategies(url):
-        ydl_opts = build_base_opts({'skip_download': True}, extractor_args=strategy)
+        ydl_opts = build_base_opts({'skip_download': True}, extractor_args=strategy, url=url)
         try:
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                 info = ydl.extract_info(url, download=False)
@@ -269,6 +324,7 @@ def format_speed(speed_bytes):
 
 def download_media(url: str, format_id: str, is_audio: bool = False, custom_title: str = None, progress_callback=None):
     """Descarga el video o audio especificado y devuelve la ruta local del archivo."""
+    url = normalize_url(url)
     cleanup_old_files()
     file_id = str(uuid.uuid4())[:8]
     out_template = os.path.join(DOWNLOADS_DIR, f"{file_id}_%(title).50s.%(ext)s")
@@ -331,7 +387,7 @@ def download_media(url: str, format_id: str, is_audio: bool = False, custom_titl
         downloaded = False
         last_error = None
         for strategy in get_client_strategies(url)[:2]:
-            ydl_opts = build_base_opts(extra_opts, extractor_args=strategy)
+            ydl_opts = build_base_opts(extra_opts, extractor_args=strategy, url=url)
             try:
                 with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                     ydl.extract_info(url, download=True)
@@ -342,13 +398,28 @@ def download_media(url: str, format_id: str, is_audio: bool = False, custom_titl
                 continue
     else:
         if format_id and format_id not in ("best", "bestvideo+bestaudio/best"):
-            selected_format = (
-                f"{format_id}[acodec!=none]/"
-                f"{format_id}+bestaudio[protocol^=http][ext=m4a]/"
-                f"{format_id}+bestaudio[ext=m4a]/"
-                f"{format_id}+bestaudio/"
-                f"best[protocol^=http][ext=mp4]/best"
+            # En Instagram/Facebook DASH los formatos solo-video terminan en 'v' o empiezan con 'dash-'
+            is_likely_video_only = (
+                format_id.startswith("dash-")
+                or format_id.endswith("v")
+                or format_id in ("137", "136", "135", "134", "133", "160", "299", "298", "401", "400", "399")
             )
+            if is_likely_video_only:
+                selected_format = (
+                    f"{format_id}+bestaudio[protocol^=http][ext=m4a]/"
+                    f"{format_id}+bestaudio[ext=m4a]/"
+                    f"{format_id}+bestaudio/"
+                    f"{format_id}/"
+                    f"best[protocol^=http][ext=mp4]/best"
+                )
+            else:
+                selected_format = (
+                    f"{format_id}[acodec!=none]/"
+                    f"{format_id}+bestaudio[protocol^=http][ext=m4a]/"
+                    f"{format_id}+bestaudio[ext=m4a]/"
+                    f"{format_id}+bestaudio/"
+                    f"best[protocol^=http][ext=mp4]/best"
+                )
         else:
             selected_format = (
                 "best[protocol^=http][ext=mp4][acodec!=none]/"
@@ -373,7 +444,7 @@ def download_media(url: str, format_id: str, is_audio: bool = False, custom_titl
         downloaded = False
         last_error = None
         for strategy in get_client_strategies(url):
-            ydl_opts = build_base_opts(extra_opts, extractor_args=strategy)
+            ydl_opts = build_base_opts(extra_opts, extractor_args=strategy, url=url)
             try:
                 with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                     ydl.extract_info(url, download=True)
