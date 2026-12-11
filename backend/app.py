@@ -35,7 +35,8 @@ def purge_expired_prepared():
 def make_safe_filename(clean_filename: str, is_audio: bool) -> str:
     target_ext = ".mp3" if is_audio else ".mp4"
     raw_base = os.path.splitext(clean_filename)[0]
-    safe_base = re.sub(r'[^a-zA-Z0-9_\- ]', '_', raw_base).strip()[:50] or ("audio" if is_audio else "video")
+    safe_base = re.sub(r'[^a-zA-Z0-9_\-]', '_', raw_base).strip('_')[:50] or ("audio" if is_audio else "video")
+    safe_base = re.sub(r'_+', '_', safe_base)
     return f"{safe_base}{target_ext}"
 
 # Permitir CORS para desarrollo
@@ -104,7 +105,7 @@ def _run_prepare_job(job_id: str, url: str, format_id: str, is_audio: bool):
                 "percent": 100,
                 "eta": 0,
                 "message": "¡Archivo listo para guardar!",
-                "download_url": f"/api/file/{token}",
+                "download_url": f"/api/file/{token}/{safe_name}",
                 "filename": safe_name,
             })
     except Exception as e:
@@ -159,19 +160,21 @@ async def job_status(job_id: str):
         "error": job["error"],
     }
 
+@app.get("/api/file/{token}/{filename}")
 @app.get("/api/file/{token}")
-async def serve_prepared_file(token: str):
-    """Entrega instantáneamente un archivo ya preparado con cabeceras nativas de iOS Safari."""
+async def serve_prepared_file(token: str, filename: str = None):
+    """Entrega instantáneamente un archivo ya preparado con URL .mp4/.mp3 y cabeceras nativas de iOS Safari."""
     purge_expired_prepared()
     item = PREPARED_FILES.get(token)
     if not item or not os.path.exists(item["path"]):
         raise HTTPException(status_code=404, detail="El enlace de descarga ha expirado. Vuelve a generarlo.")
+    safe_name = item["filename"]
     return FileResponse(
         path=item["path"],
         media_type=item["media_type"],
-        filename=item["filename"],
         headers={
-            "Content-Disposition": f'attachment; filename="{item["filename"]}"',
+            "Content-Disposition": f'attachment; filename="{safe_name}"',
+            "X-Content-Type-Options": "nosniff",
             "Cache-Control": "no-store",
         },
     )

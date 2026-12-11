@@ -464,31 +464,31 @@ def download_media(url: str, format_id: str, is_audio: bool = False, custom_titl
     file_path = matching_files[0]
     orig_filename = os.path.basename(file_path)
 
-    # Verificar que el archivo sea un MP4 real (cabecera 'ftyp') y no un MPEG-TS de HLS renombrado
+    # Re-empaquetar siempre los videos a un MP4 estándar no fragmentado (+faststart, AAC, mp42)
+    # Esto arregla DASH fragmentado de Instagram/Facebook/YouTube que iOS QuickTime/Archivos no puede abrir
     if not is_audio:
         try:
-            with open(file_path, "rb") as f:
-                header = f.read(12)
-            if len(header) >= 8 and header[4:8] != b"ftyp":
-                fixed_path = os.path.join(DOWNLOADS_DIR, f"{file_id}_fixed.mp4")
-                ffmpeg_exe = shutil.which("ffmpeg") or get_ffmpeg_path() or "ffmpeg"
-                res = subprocess.run(
-                    [
-                        ffmpeg_exe, "-y", "-i", file_path,
-                        "-c:v", "copy", "-c:a", "aac",
-                        "-movflags", "+faststart",
-                        fixed_path
-                    ],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    timeout=120
-                )
-                if res.returncode == 0 and os.path.exists(fixed_path) and os.path.getsize(fixed_path) > 0:
-                    try:
-                        os.remove(file_path)
-                    except Exception:
-                        pass
-                    file_path = fixed_path
+            fixed_path = os.path.join(DOWNLOADS_DIR, f"{file_id}_ios.mp4")
+            ffmpeg_exe = shutil.which("ffmpeg") or get_ffmpeg_path() or "ffmpeg"
+            res = subprocess.run(
+                [
+                    ffmpeg_exe, "-y", "-i", file_path,
+                    "-map", "0:v:0", "-map", "0:a:0?",
+                    "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+                    "-movflags", "+faststart",
+                    "-f", "mp4",
+                    fixed_path
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=120
+            )
+            if res.returncode == 0 and os.path.exists(fixed_path) and os.path.getsize(fixed_path) > 0:
+                try:
+                    os.remove(file_path)
+                except Exception:
+                    pass
+                file_path = fixed_path
         except Exception:
             pass
 
