@@ -224,13 +224,28 @@ def extract_video_info(url: str):
                 height = 720
             elif 'sd' in fid:
                 height = 480
+        if height >= 2160:
+            bucket = 2160
+        elif height >= 1440:
+            bucket = 1440
+        elif height >= 1080:
+            bucket = 1080
+        elif height >= 720:
+            bucket = 720
+        elif height >= 480:
+            bucket = 480
+        elif height >= 360:
+            bucket = 360
+        else:
+            bucket = height
         proto = str(f.get('protocol', '')).lower()
         is_direct_http = 1 if proto in ('https', 'http') else 0
-        is_h264 = 1 if str(f.get('vcodec', '')).startswith('avc') else 0
+        vcodec = str(f.get('vcodec', '')).lower()
+        is_h264 = 1 if (vcodec.startswith('avc') or vcodec == 'h264') else 0
         is_mp4 = 1 if f.get('ext') == 'mp4' else 0
         has_audio = 1 if (f.get('acodec') and f.get('acodec') != 'none') else 0
         tbr = f.get('tbr') or 0
-        return (height, is_direct_http, is_h264, is_mp4, has_audio, tbr)
+        return (bucket, is_h264, is_direct_http, is_mp4, has_audio, height, tbr)
 
     video_candidates = [
         f for f in raw_formats
@@ -464,24 +479,60 @@ def download_media(url: str, format_id: str, is_audio: bool = False, custom_titl
     file_path = matching_files[0]
     orig_filename = os.path.basename(file_path)
 
-    # Re-empaquetar siempre los videos a un MP4 estándar no fragmentado (+faststart, AAC, mp42)
-    # Esto arregla DASH fragmentado de Instagram/Facebook/YouTube que iOS QuickTime/Archivos no puede abrir
+    # Garantizar compatibilidad 100% nativa con iOS (QuickTime / Archivos / Fotos):
+    # iPhone solo reproduce MP4 con H.264 (yuv420p) o HEVC (tag hvc1) + AAC + faststart.
+    # Si la red social entregó VP9, AV1 o 10-bit HDR, recodificamos rápido a H.264 yuv420p.
     if not is_audio:
         try:
             fixed_path = os.path.join(DOWNLOADS_DIR, f"{file_id}_ios.mp4")
             ffmpeg_exe = shutil.which("ffmpeg") or get_ffmpeg_path() or "ffmpeg"
+            ffprobe_exe = shutil.which("ffprobe")
+
+            vcodec = ""
+            pix_fmt = ""
+            if ffprobe_exe:
+                probe = subprocess.run(
+                    [
+                        ffprobe_exe, "-v", "error",
+                        "-select_streams", "v:0",
+                        "-show_entries", "stream=codec_name,pix_fmt",
+                        "-of", "csv=p=0",
+                        file_path,
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                )
+                parts = [x.strip() for x in (probe.stdout or "").strip().split(",") if x.strip()]
+                if len(parts) >= 1:
+                    vcodec = parts[0].lower()
+                if len(parts) >= 2:
+                    pix_fmt = parts[1].lower()
+
+            if vcodec == "h264" and (not pix_fmt or pix_fmt == "yuv420p"):
+                video_args = ["-c:v", "copy"]
+            elif vcodec in ("hevc", "h265") and (not pix_fmt or pix_fmt == "yuv420p"):
+                video_args = ["-c:v", "copy", "-tag:v", "hvc1"]
+            elif vcodec:
+                # VP9, AV1 o 10-bit HDR -> convertir a H.264 8-bit universal para iPhone
+                notify("processing", percent=94, eta=5, speed="", message="Adaptando video para iPhone (H.264)...")
+                video_args = ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "23", "-pix_fmt", "yuv420p"]
+            else:
+                video_args = ["-c:v", "copy"]
+
             res = subprocess.run(
                 [
                     ffmpeg_exe, "-y", "-i", file_path,
                     "-map", "0:v:0", "-map", "0:a:0?",
-                    "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+                    *video_args,
+                    "-c:a", "aac", "-b:a", "192k",
                     "-movflags", "+faststart",
                     "-f", "mp4",
-                    fixed_path
+                    fixed_path,
                 ],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-                timeout=120
+                timeout=180,
             )
             if res.returncode == 0 and os.path.exists(fixed_path) and os.path.getsize(fixed_path) > 0:
                 try:
