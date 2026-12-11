@@ -337,7 +337,7 @@ def format_speed(speed_bytes):
         return f"{mb:.1f} MB/s"
     return f"{speed_bytes / 1024:.0f} KB/s"
 
-def download_media(url: str, format_id: str, is_audio: bool = False, custom_title: str = None, progress_callback=None):
+def download_media(url: str, format_id: str, is_audio: bool = False, custom_title: str = None, progress_callback=None, device: str = "desktop"):
     """Descarga el video o audio especificado y devuelve la ruta local del archivo."""
     url = normalize_url(url)
     cleanup_old_files()
@@ -509,14 +509,17 @@ def download_media(url: str, format_id: str, is_audio: bool = False, custom_titl
                 if len(parts) >= 2:
                     pix_fmt = parts[1].lower()
 
+            is_ios = (device or "").lower() == "ios"
+
             if vcodec == "h264" and (not pix_fmt or pix_fmt == "yuv420p"):
                 video_args = ["-c:v", "copy"]
             elif vcodec in ("hevc", "h265") and (not pix_fmt or pix_fmt == "yuv420p"):
                 video_args = ["-c:v", "copy", "-tag:v", "hvc1"]
-            elif vcodec:
-                # VP9, AV1 o 10-bit HDR -> convertir a H.264 8-bit universal para iPhone
-                notify("processing", percent=94, eta=5, speed="", message="Adaptando video para iPhone (H.264)...")
-                video_args = ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "23", "-pix_fmt", "yuv420p"]
+            elif vcodec and is_ios:
+                # Solo en iPhone/iOS recodificamos VP9/AV1/10-bit HDR a H.264 8-bit universal (yuv420p)
+                # En Android/PC se copia directo para máxima velocidad
+                notify("processing", percent=94, eta=6, speed="", message="Adaptando video para iPhone (H.264)...")
+                video_args = ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "23", "-pix_fmt", "yuv420p", "-threads", "2"]
             else:
                 video_args = ["-c:v", "copy"]
 

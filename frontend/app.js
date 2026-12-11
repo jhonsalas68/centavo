@@ -30,6 +30,17 @@ document.addEventListener('DOMContentLoaded', () => {
   const modalEtaText = document.getElementById('modalEtaText');
   const modalSpeedText = document.getElementById('modalSpeedText');
   const modalElapsedText = document.getElementById('modalElapsedText');
+  const modalDeviceBadge = document.getElementById('modalDeviceBadge');
+  const readyDeviceHint = document.getElementById('readyDeviceHint');
+
+  function detectDevice() {
+    const ua = navigator.userAgent || '';
+    const isIOS = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    if (isIOS) return 'ios';
+    if (/Android/i.test(ua)) return 'android';
+    return 'desktop';
+  }
+  const currentDevice = detectDevice();
 
   let activePollInterval = null;
   let activeElapsedInterval = null;
@@ -234,6 +245,17 @@ document.addEventListener('DOMContentLoaded', () => {
     modalSpeedText.textContent = '';
     modalElapsedText.textContent = '0s transcurridos';
 
+    // Mostrar insignia de dispositivo detectado
+    if (modalDeviceBadge) {
+      if (currentDevice === 'ios') {
+        modalDeviceBadge.innerHTML = '<i class="fa-brands fa-apple text-slate-100"></i> Modo iPhone (iOS) · Compatible con Fotos';
+      } else if (currentDevice === 'android') {
+        modalDeviceBadge.innerHTML = '<i class="fa-brands fa-android text-emerald-400"></i> Modo Android · Descarga directa rápida';
+      } else {
+        modalDeviceBadge.innerHTML = '<i class="fa-solid fa-desktop text-indigo-400"></i> Modo PC · Máxima velocidad';
+      }
+    }
+
     modalPreparingState.classList.remove('hidden');
     modalReadyState.classList.add('hidden');
     downloadModal.classList.remove('hidden');
@@ -248,7 +270,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const res = await fetch('/api/prepare', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url, format_id: formatId, is_audio: isAudio })
+        body: JSON.stringify({ url, format_id: formatId, is_audio: isAudio, device: currentDevice })
       });
 
       const contentType = (res.headers.get('content-type') || '').toLowerCase();
@@ -291,10 +313,23 @@ document.addEventListener('DOMContentLoaded', () => {
             modalPreparingState.classList.add('hidden');
             modalReadyState.classList.remove('hidden');
 
-            // En PC/Android descargar automáticamente; en iPhone el usuario toca el botón verde
-            const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
-              (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-            if (!isIOS) {
+            // Adaptar botón e instrucciones según iPhone vs Android vs PC
+            if (currentDevice === 'ios') {
+              finalDownloadLink.innerHTML = '<i class="fa-brands fa-apple text-base"></i> Guardar en iPhone';
+              if (readyDeviceHint) {
+                readyDeviceHint.innerHTML = 'Pulsa <strong>Descargar</strong> en Safari → abre en <strong>Archivos</strong> → Compartir → <strong>Guardar video</strong>.';
+              }
+            } else if (currentDevice === 'android') {
+              finalDownloadLink.innerHTML = '<i class="fa-brands fa-android text-base"></i> Descargar en Android';
+              if (readyDeviceHint) {
+                readyDeviceHint.innerHTML = 'Descarga iniciada automáticamente en tu carpeta <strong>Descargas / Galería</strong>.';
+              }
+              finalDownloadLink.click();
+            } else {
+              finalDownloadLink.innerHTML = '<i class="fa-solid fa-cloud-arrow-down text-base"></i> Guardar en tu PC';
+              if (readyDeviceHint) {
+                readyDeviceHint.innerHTML = 'Tu descarga comenzó automáticamente. Si no inició, pulsa el botón verde.';
+              }
               finalDownloadLink.click();
             }
           } else if (job.status === 'error') {

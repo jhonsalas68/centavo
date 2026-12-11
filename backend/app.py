@@ -55,6 +55,7 @@ class PrepareRequest(BaseModel):
     url: str
     format_id: str = "best"
     is_audio: bool = False
+    device: str = "desktop"  # "ios" | "android" | "desktop"
 
 @app.post("/api/info")
 async def get_info(req: InfoRequest):
@@ -68,7 +69,7 @@ async def get_info(req: InfoRequest):
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
-def _run_prepare_job(job_id: str, url: str, format_id: str, is_audio: bool):
+def _run_prepare_job(job_id: str, url: str, format_id: str, is_audio: bool, device: str = "desktop"):
     def on_progress(status, percent=None, eta=None, speed="", message=""):
         job = JOBS.get(job_id)
         if not job:
@@ -88,6 +89,7 @@ def _run_prepare_job(job_id: str, url: str, format_id: str, is_audio: bool):
             format_id,
             is_audio,
             progress_callback=on_progress,
+            device=device,
         )
         safe_name = make_safe_filename(clean_filename, is_audio)
         media_type = "audio/mpeg" if is_audio else "video/mp4"
@@ -137,7 +139,7 @@ async def prepare_download(req: PrepareRequest):
     }
     t = threading.Thread(
         target=_run_prepare_job,
-        args=(job_id, req.url.strip(), req.format_id, req.is_audio),
+        args=(job_id, req.url.strip(), req.format_id, req.is_audio, (req.device or "desktop").lower()),
         daemon=True,
     )
     t.start()
