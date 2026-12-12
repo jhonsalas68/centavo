@@ -1,5 +1,6 @@
 import os
 import glob
+import json
 import time
 import uuid
 import re
@@ -36,6 +37,87 @@ def is_youtube_url(url: str) -> bool:
 
 def is_instagram_url(url: str) -> bool:
     return bool(re.search(r"(instagram\.com|instagr\.am)", url, re.IGNORECASE))
+
+def is_twitter_url(url: str) -> bool:
+    return bool(re.search(r"(twitter\.com|x\.com|fxtwitter\.com|vxtwitter\.com|t\.co)", url, re.IGNORECASE))
+
+def extract_tweet_id(url: str):
+    m = re.search(r"/status(?:es)?/(\d+)", url)
+    return m.group(1) if m else None
+
+def fetch_fxtwitter_data(url: str):
+    """Obtiene metadatos y URL directa de MP4 para X/Twitter usando la API pública de FxTwitter como respaldo."""
+    tweet_id = extract_tweet_id(url)
+    if not tweet_id:
+        return None
+    try:
+        req = urllib.request.Request(
+            f"https://api.fxtwitter.com/status/{tweet_id}",
+            headers={"User-Agent": "OmniDownloader/2.4"},
+        )
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            payload = json.loads(resp.read().decode("utf-8", errors="ignore"))
+        tweet = payload.get("tweet") or {}
+        videos = ((tweet.get("media") or {}).get("videos") or [])
+        if not videos:
+            return None
+        vid = videos[0]
+        video_url = vid.get("url")
+        if not video_url:
+            return None
+        author = (tweet.get("author") or {}).get("name") or (tweet.get("author") or {}).get("screen_name") or "X"
+        text = (tweet.get("text") or "").strip()
+        title = f"{author} - {text[:80]}" if text else f"Video de {author} en X"
+        height = vid.get("height") or 720
+        variants = vid.get("variants") or []
+        mp4_variants = [v for v in variants if v.get("content_type") == "video/mp4" and v.get("url")]
+        video_formats = []
+        seen = set()
+        # Extraer resoluciones de variantes si existen
+        for v in sorted(mp4_variants, key=lambda x: x.get("bitrate") or 0, reverse=True):
+            vurl = v["url"]
+            m_res = re.search(r"/(\d+)x(\d+)/", vurl)
+            h = int(m_res.group(2)) if m_res else height
+            label = "1080p Full HD" if h >= 1080 else ("720p HD" if h >= 720 else ("480p SD" if h >= 480 else f"{h}p"))
+            if label in seen:
+                continue
+            seen.add(label)
+            video_formats.append({
+                "format_id": f"fx:{vurl}",
+                "label": label,
+                "ext": "mp4",
+                "height": h,
+                "size": "~",
+                "quality": "Alta" if h >= 720 else "Estándar",
+            })
+        if not video_formats:
+            video_formats.append({
+                "format_id": f"fx:{video_url}",
+                "label": "Mejor calidad disponible",
+                "ext": "mp4",
+                "height": height,
+                "size": "~",
+                "quality": "Alta",
+            })
+        return {
+            "title": title,
+            "thumbnail": vid.get("thumbnail_url") or "",
+            "duration": format_duration(vid.get("duration")),
+            "uploader": author,
+            "platform": "X (Twitter)",
+            "url": url,
+            "direct_url": video_url,
+            "video_formats": video_formats,
+            "audio_formats": [{
+                "format_id": f"fx:{video_url}",
+                "label": "Audio MP3 (Máxima Calidad)",
+                "ext": "mp3",
+                "size": "Variable",
+                "quality": "192 kbps / Best",
+            }],
+        }
+    except Exception:
+        return None
 
 def normalize_url(url: str) -> str:
     """Normaliza enlaces móviles (especialmente instagram.com/share/...) para que yt-dlp los reconozca."""
@@ -196,6 +278,10 @@ def extract_video_info(url: str):
             continue
 
     if not info:
+        if is_twitter_url(url):
+            fx = fetch_fxtwitter_data(url)
+            if fx:
+                return {k: v for k, v in fx.items() if k != "direct_url"}
         raise ValueError(friendly_error(last_error or "No se obtuvo información del video."))
 
     # Si es una playlist o galería, tomar la primera entrada válida
@@ -377,6 +463,29 @@ def download_media(url: str, format_id: str, is_audio: bool = False, custom_titl
 
     notify("starting", percent=5, eta=None, speed="", message="Conectando con la plataforma...")
 
+    # Descarga directa desde respaldo FxTwitter si el formato viene con prefijo 'fx:'
+    if format_id and format_id.startswith("fx:"):
+        direct_mp4_url = format_id[3:]
+        raw_path = os.path.join(DOWNLOADS_DIR, f"{file_id}_x_video.mp4")
+        notify("downloading", percent=25, eta=5, speed="", message="Descargando desde X (Twitter)...")
+        req = urllib.request.Request(direct_mp4_url, headers={"User-Agent": USER_AGENT})
+        with urllib.request.urlopen(req, timeout=60) as resp, open(raw_path, "wb") as out_f:
+            shutil.copyfileobj(resp, out_f)
+        if is_audio:
+            notify("processing", percent=88, eta=2, speed="", message="Convirtiendo audio a MP3...")
+            mp3_path = os.path.join(DOWNLOADS_DIR, f"{file_id}_x_audio.mp3")
+            ffmpeg_exe = shutil.which("ffmpeg") or get_ffmpeg_path() or "ffmpeg"
+            subprocess.run(
+                [ffmpeg_exe, "-y", "-i", raw_path, "-vn", "-c:a", "libmp3lame", "-b:a", "192k", mp3_path],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120,
+            )
+            try:
+                os.remove(raw_path)
+            except Exception:
+                pass
+            return mp3_path, "x_audio.mp3"
+        return raw_path, "x_video.mp4"
+
     if is_audio:
         # En YouTube desde servidores cloud, extraer el MP3 del MP4 progresivo directo (formato 18)
         # evita los errores 403/502 de los streams solo-audio DASH y termina en pocos segundos.
@@ -470,6 +579,10 @@ def download_media(url: str, format_id: str, is_audio: bool = False, custom_titl
                 continue
 
     if not downloaded:
+        if is_twitter_url(url):
+            fx = fetch_fxtwitter_data(url)
+            if fx and fx.get("direct_url"):
+                return download_media(url, f"fx:{fx['direct_url']}", is_audio, custom_title, progress_callback, device)
         raise ValueError(friendly_error(last_error or "Error al descargar el archivo."))
 
     matching_files = glob.glob(os.path.join(DOWNLOADS_DIR, f"{file_id}_*"))

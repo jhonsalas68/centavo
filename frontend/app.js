@@ -62,7 +62,155 @@ document.addEventListener('DOMContentLoaded', () => {
   const closeAdGuideBtn = document.getElementById('closeAdGuideBtn');
   const closeAdGuideBtn2 = document.getElementById('closeAdGuideBtn2');
 
+  const clearBtn = document.getElementById('clearBtn');
+  const newSearchBtn = document.getElementById('newSearchBtn');
+  const historyList = document.getElementById('historyList');
+  const clearHistoryBtn = document.getElementById('clearHistoryBtn');
+  const navTabs = document.querySelectorAll('.nav-tab');
+  const appViews = document.querySelectorAll('.app-view');
+  const platformPills = document.querySelectorAll('.platform-pill');
+
   let currentVideoData = null;
+
+  // ================= NAVEGACIÓN DE VISTAS (DESCARGAR / HISTORIAL / GUÍA) =================
+  function switchView(viewName) {
+    appViews.forEach(v => v.classList.add('hidden'));
+    const target = document.getElementById(`view-${viewName}`);
+    if (target) target.classList.remove('hidden');
+
+    navTabs.forEach(btn => {
+      const isActive = btn.dataset.nav === viewName;
+      const isDesktop = btn.closest('header') !== null;
+      if (isDesktop) {
+        btn.className = isActive
+          ? 'nav-tab active px-3.5 py-1.5 rounded-lg text-xs font-bold bg-indigo-600 text-white transition flex items-center gap-1.5'
+          : 'nav-tab px-3.5 py-1.5 rounded-lg text-xs font-bold text-slate-400 hover:text-white transition flex items-center gap-1.5';
+      } else {
+        btn.className = isActive
+          ? 'nav-tab active flex flex-col items-center justify-center gap-0.5 text-indigo-400 font-bold text-[11px]'
+          : 'nav-tab flex flex-col items-center justify-center gap-0.5 text-slate-400 font-semibold text-[11px]';
+      }
+    });
+
+    if (viewName === 'history') renderHistory();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  navTabs.forEach(btn => {
+    btn.addEventListener('click', () => switchView(btn.dataset.nav));
+  });
+
+  // ================= SELECTOR DE PLATAFORMA =================
+  const platformPlaceholders = {
+    all: 'Pega el enlace del video aquí...',
+    youtube: 'Ej: https://www.youtube.com/watch?v=... o youtu.be/...',
+    instagram: 'Ej: https://www.instagram.com/reel/... (públicos)',
+    facebook: 'Ej: https://www.facebook.com/reel/... o fb.watch/...',
+    x: 'Ej: https://x.com/usuario/status/... o twitter.com/...',
+    tiktok: 'Ej: https://www.tiktok.com/@usuario/video/...',
+  };
+
+  platformPills.forEach(pill => {
+    pill.addEventListener('click', () => {
+      const key = pill.dataset.platform || 'all';
+      platformPills.forEach(p => {
+        p.classList.remove('bg-indigo-600', 'text-white', 'border-indigo-500');
+        p.classList.add('bg-slate-900', 'text-slate-300', 'border-slate-800');
+      });
+      pill.classList.remove('bg-slate-900', 'text-slate-300', 'border-slate-800');
+      pill.classList.add('bg-indigo-600', 'text-white', 'border-indigo-500');
+      urlInput.placeholder = platformPlaceholders[key] || platformPlaceholders.all;
+      urlInput.focus();
+    });
+  });
+
+  // ================= BOTÓN LIMPIAR Y NUEVO ENLACE =================
+  function updateClearBtn() {
+    if (!clearBtn) return;
+    if (urlInput.value.trim().length > 0) {
+      clearBtn.classList.remove('hidden');
+    } else {
+      clearBtn.classList.add('hidden');
+    }
+  }
+  urlInput.addEventListener('input', updateClearBtn);
+
+  if (clearBtn) {
+    clearBtn.addEventListener('click', () => {
+      urlInput.value = '';
+      updateClearBtn();
+      hideAlert();
+      urlInput.focus();
+    });
+  }
+
+  if (newSearchBtn) {
+    newSearchBtn.addEventListener('click', () => {
+      urlInput.value = '';
+      updateClearBtn();
+      hideAlert();
+      resultCard.classList.add('hidden');
+      urlInput.focus();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    });
+  }
+
+  // ================= HISTORIAL LOCAL =================
+  const HISTORY_KEY = 'omnidownloader_history_v1';
+  function getHistory() {
+    try { return JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]'); } catch { return []; }
+  }
+  function saveToHistory(data) {
+    try {
+      const list = getHistory().filter(item => item.url !== data.url);
+      list.unshift({
+        url: data.url,
+        title: data.title,
+        thumbnail: data.thumbnail || '',
+        platform: data.platform || 'Web',
+        duration: data.duration || '',
+        ts: Date.now(),
+      });
+      localStorage.setItem(HISTORY_KEY, JSON.stringify(list.slice(0, 12)));
+    } catch (_) {}
+  }
+  function renderHistory() {
+    if (!historyList) return;
+    const list = getHistory();
+    if (!list.length) {
+      historyList.innerHTML = '<div class="bg-slate-900/60 border border-slate-800 rounded-2xl p-8 text-center text-xs text-slate-400">Aún no has descargado ningún video en este dispositivo.</div>';
+      return;
+    }
+    historyList.innerHTML = '';
+    list.forEach(item => {
+      const row = document.createElement('div');
+      row.className = 'flex items-center gap-3 p-3 bg-slate-900 border border-slate-800 rounded-xl hover:border-indigo-500/50 transition cursor-pointer';
+      row.innerHTML = `
+        <img src="${item.thumbnail || 'https://via.placeholder.com/160x90?text=Video'}" alt="" class="w-20 h-12 rounded-lg object-cover bg-slate-950 flex-shrink-0">
+        <div class="min-w-0 flex-grow">
+          <div class="text-xs sm:text-sm font-bold text-slate-100 truncate">${item.title}</div>
+          <div class="text-[11px] text-slate-400 flex items-center gap-2 mt-0.5">
+            <span class="px-1.5 py-0.2 rounded bg-indigo-500/15 text-indigo-300 font-semibold">${item.platform}</span>
+            <span>${item.duration}</span>
+          </div>
+        </div>
+        <span class="flex-shrink-0 text-xs font-bold text-indigo-400 px-2.5 py-1.5 bg-indigo-500/10 rounded-lg">Abrir</span>
+      `;
+      row.addEventListener('click', () => {
+        switchView('home');
+        urlInput.value = item.url;
+        updateClearBtn();
+        form.dispatchEvent(new Event('submit', { cancelable: true }));
+      });
+      historyList.appendChild(row);
+    });
+  }
+  if (clearHistoryBtn) {
+    clearHistoryBtn.addEventListener('click', () => {
+      localStorage.removeItem(HISTORY_KEY);
+      renderHistory();
+    });
+  }
 
   // Botón pegar del portapapeles
   pasteBtn.addEventListener('click', async () => {
@@ -142,6 +290,7 @@ document.addEventListener('DOMContentLoaded', () => {
       }
 
       currentVideoData = data;
+      saveToHistory(data);
       renderResult(data);
     } catch (err) {
       showAlert(err.message || 'Error de conexión con el servidor.', 'error');
